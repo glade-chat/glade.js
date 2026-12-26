@@ -5,6 +5,9 @@ import { GladeGatewayError } from '../errors/index.js';
 
 export const GATEWAY_PATH = '/gateway';
 
+/** Handshake rejections that retrying can never fix without a new token. */
+const DEAD_TOKEN = /revoked|invalid or expired|missing access token/i;
+
 /**
  * The realtime layer of glade.js: a thin wrapper around a Socket.IO client
  * connection to the Glade gateway. It authenticates the handshake with the
@@ -20,10 +23,12 @@ export class Gateway {
    * @param {(event: string, data: any) => void} opts.onDispatch Receives every server event.
    * @param {() => void} [opts.onConnect]
    * @param {(reason: string) => void} [opts.onDisconnect]
+   * @param {(delay: number) => void} [opts.onReconnecting] A reconnect has been scheduled or started.
    * @param {(err: Error) => void} [opts.onError]
    * @param {(msg: string) => void} [opts.debug]
    * @param {object} [opts.ws] Extra socket.io-client options.
    * @param {number} [opts.heartbeatMs] Presence heartbeat interval; <=0 disables it.
+   * @param {number} [opts.reconnectDelayMs] First backoff step after the server drops us.
    */
   constructor(opts) {
     this.url = opts.url;
@@ -32,6 +37,7 @@ export class Gateway {
     this.onDispatch = opts.onDispatch;
     this.onConnect = opts.onConnect ?? (() => {});
     this.onDisconnect = opts.onDisconnect ?? (() => {});
+    this.onReconnecting = opts.onReconnecting ?? (() => {});
     this.onError = opts.onError ?? (() => {});
     this._debug = opts.debug ?? null;
     this.wsOptions = opts.ws ?? {};
@@ -49,6 +55,10 @@ export class Gateway {
     this._heartbeatMs = opts.heartbeatMs ?? 30_000;
     /** @type {ReturnType<typeof setInterval> | null} */
     this._heartbeatTimer = null;
+    this._retryDelayMs = opts.reconnectDelayMs ?? 1_000;
+    this._retries = 0;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    this._retryTimer = null;
   }
 
   /** Whether the underlying socket is currently connected. */
@@ -61,74 +71,111 @@ export class Gateway {
    * the existing socket.
    */
   connect() {
+    this.#clearRetry();
     if (this.socket) {
       if (!this.socket.connected) this.socket.connect();
       return;
     }
 
     this.#debug(`Connecting to ${this.url}`);
-    this.socket = io(this.url, {
+    const socket = io(this.url, {
       path: GATEWAY_PATH,
-      autoConnect: false,
       withCredentials: true,
       auth: (cb) => cb({ token: this.getToken() }),
       ...this.wsOptions,
+      autoConnect: false,
     });
+    this.socket = socket;
 
-    this.socket.on('connect', () => {
-      this.id = this.socket.id;
+    socket.on('connect', () => {
+      this.id = socket.id;
       this._handshakeRefreshAttempts = 0;
       this.#debug(`Connected (socket ${this.id})`);
       this.#startHeartbeat();
       this.onConnect();
     });
 
-    this.socket.on('disconnect', (reason) => {
+    socket.on('disconnect', (reason) => {
       this.#debug(`Disconnected: ${reason}`);
       this.#stopHeartbeat();
       this.onDisconnect(reason);
+      // socket.io-client never reconnects by itself after a server-side drop.
+      if (reason === 'io server disconnect' && this.socket === socket) this.#scheduleRetry();
     });
 
-    // If the handshake is rejected for an expired/invalid token, refresh once and
-    // reconnect; the auth callback re-reads the token on the next attempt.
-    this.socket.on('connect_error', async (err) => {
-      this.#debug(`connect_error: ${err.message}`);
-      const tokenError = err.message?.toLowerCase().includes('token');
-      const canRefresh =
-        tokenError &&
-        !this._refreshingHandshake &&
-        this._handshakeRefreshAttempts < this._maxHandshakeRefresh;
-      if (canRefresh) {
-        this._refreshingHandshake = true;
-        this._handshakeRefreshAttempts += 1;
-        try {
-          const fresh = await this.refresh();
-          if (fresh) this.socket.connect();
-          else this.onError(new GladeGatewayError(`Gateway auth failed: ${err.message}`));
-        } finally {
-          this._refreshingHandshake = false;
-        }
-      } else {
-        this.onError(new GladeGatewayError(err.message));
-      }
+    socket.io.on('reconnect_attempt', () => this.onReconnecting(0));
+
+    socket.on('connect_error', (err) => {
+      this.#onConnectError(socket, err).catch((e) => this.onError(e));
     });
 
     // Forward every server-sent event to the dispatch handler.
-    this.socket.onAny((event, ...args) => {
+    socket.onAny((event, ...args) => {
+      // Reset on `ready`, not `connect`: a server that drops during setup must still back off.
+      if (event === 'ready') this._retries = 0;
       this.onDispatch(event, args.length <= 1 ? args[0] : args);
     });
 
-    this.socket.connect();
+    socket.connect();
   }
 
   /** Closes the gateway connection. */
   disconnect() {
+    this.#clearRetry();
     this.#stopHeartbeat();
+    this._retries = 0;
+    this._handshakeRefreshAttempts = 0;
     if (this.socket) {
-      this.socket.disconnect();
+      const socket = this.socket;
       this.socket = null;
       this.id = null;
+      socket.disconnect();
     }
+  }
+
+  async #onConnectError(socket, err) {
+    this.#debug(`connect_error: ${err.message}`);
+    // `active` means socket.io is retrying on its own (network-level failure).
+    if (socket.active) return this.onError(new GladeGatewayError(err.message));
+
+    const deadToken = DEAD_TOKEN.test(err.message ?? '');
+    if (!deadToken) {
+      this.onError(new GladeGatewayError(err.message));
+      return this.#scheduleRetry();
+    }
+
+    // An expired access token can be swapped for a fresh one, if we hold a refresh cookie.
+    if (!this._refreshingHandshake && this._handshakeRefreshAttempts < this._maxHandshakeRefresh) {
+      this._refreshingHandshake = true;
+      this._handshakeRefreshAttempts += 1;
+      try {
+        const fresh = await this.refresh();
+        if (this.socket !== socket) return;
+        if (fresh) return void socket.connect();
+      } finally {
+        this._refreshingHandshake = false;
+      }
+    }
+    this.onError(new GladeGatewayError(`Gateway auth failed: ${err.message}`, 'auth'));
+  }
+
+  #scheduleRetry() {
+    this.#clearRetry();
+    const base = Math.min(this._retryDelayMs * 2 ** this._retries, 30_000);
+    const delay = Math.round(base * (1 + Math.random() * 0.3));
+    this._retries += 1;
+    this.#debug(`Reconnecting in ${delay}ms`);
+    // Deliberately not unref'd: a bot must stay alive while waiting to reconnect.
+    this._retryTimer = setTimeout(() => {
+      this._retryTimer = null;
+      this.socket?.connect();
+    }, delay);
+    this.onReconnecting(delay);
+  }
+
+  #clearRetry() {
+    if (this._retryTimer) clearTimeout(this._retryTimer);
+    this._retryTimer = null;
   }
 
   /** Periodically tell the server we're alive so it keeps us marked online. */
@@ -161,7 +208,8 @@ export class Gateway {
 
   /**
    * Emits an event and resolves with the server's acknowledgement. Rejects with a
-   * {@link GladeGatewayError} when the ack reports `ok: false` (e.g. rate limited).
+   * {@link GladeGatewayError} when the ack reports `ok: false` (e.g. rate limited)
+   * or none arrives in time (code `timeout`).
    * @param {string} event
    * @param {any} [payload]
    * @param {number} [timeout=15000] ms before rejecting.
@@ -170,26 +218,22 @@ export class Gateway {
   request(event, payload, timeout = 15_000) {
     return new Promise((resolve, reject) => {
       if (!this.socket) return reject(new GladeGatewayError('Gateway is not connected'));
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        reject(new GladeGatewayError(`Gateway request "${event}" timed out`));
-      }, timeout);
 
-      const ack = (response) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (response && response.ok === false) {
-          reject(new GladeGatewayError(response.error || `"${event}" failed`, response.code));
+      // socket.timeout() also drops a still-buffered packet, so a timed-out command is not sent later.
+      const ack = (err, response) => {
+        if (err) {
+          reject(new GladeGatewayError(`Gateway request "${event}" timed out`, 'timeout'));
+        } else if (response && response.ok === false) {
+          // The server omits `code` only when the failure was its own, so it is worth retrying.
+          reject(new GladeGatewayError(response.error || `"${event}" failed`, response.code ?? 'server_error'));
         } else {
           resolve(response);
         }
       };
 
-      if (payload === undefined) this.socket.emit(event, ack);
-      else this.socket.emit(event, payload, ack);
+      const emitter = this.socket.timeout(timeout);
+      if (payload === undefined) emitter.emit(event, ack);
+      else emitter.emit(event, payload, ack);
     });
   }
 

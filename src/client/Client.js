@@ -21,6 +21,8 @@ import { GladeError } from '../errors/index.js';
 import { DefaultOptions, Events } from '../util/Constants.js';
 import { decodeJwt, generateNonce } from '../util/Util.js';
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
  * The main hub for interacting with the Glade API. Create one, attach event
  * listeners, then call {@link Client#login}.
@@ -32,7 +34,7 @@ import { decodeJwt, generateNonce } from '../util/Util.js';
  * client.on(Events.MessageCreate, (msg) => {
  *   if (msg.content === '!ping') msg.reply('Pong!');
  * });
- * client.login({ handle: 'my-bot', password: process.env.GLADE_PASSWORD });
+ * client.login(process.env.GLADE_TOKEN);
  *
  * @extends {EventEmitter}
  */
@@ -41,7 +43,8 @@ export class Client extends EventEmitter {
    * @param {Partial<typeof DefaultOptions> & { token?: string }} [options]
    */
   constructor(options = {}) {
-    super();
+    // Routes rejections from async listeners to `error` instead of crashing the process.
+    super({ captureRejections: true });
 
     /**
      * The resolved client options. URLs default to the public Glade service; when
@@ -55,6 +58,9 @@ export class Client extends EventEmitter {
       gateway: options.gateway ?? options.rest ?? DefaultOptions.gateway,
       ws: { ...DefaultOptions.ws, ...(options.ws ?? {}) },
     };
+    // Kept off `options` and non-enumerable so logging the client never prints it.
+    Object.defineProperty(this, '_token', { value: options.token ?? null });
+    delete this.options.token;
 
     const debug = this.options.debug ? (msg) => this.emit(Events.Debug, msg) : null;
 
@@ -78,9 +84,17 @@ export class Client extends EventEmitter {
       url: this.options.gateway,
       getToken: () => this.rest.token,
       refresh: () => this.rest.refresh(),
-      onDispatch: (event, data) => handleDispatch(this, event, data),
+      onDispatch: (event, data) => {
+        // A throwing listener or odd payload must not escape into the socket's packet handler.
+        try {
+          handleDispatch(this, event, data);
+        } catch (err) {
+          this.#emitError(err);
+        }
+      },
       onConnect: () => this.emit(Events.Debug, '[Gateway] socket connected'),
       onDisconnect: (reason) => this.emit(Events.Disconnect, reason),
+      onReconnecting: (delay) => this.emit(Events.Reconnecting, delay),
       onError: (err) => this.#emitError(err),
       ws: this.options.ws,
       heartbeatMs: this.options.heartbeatMs,
@@ -106,6 +120,8 @@ export class Client extends EventEmitter {
 
     /** @type {ReturnType<typeof setTimeout> | null} */
     this._refreshTimer = null;
+    /** Whether a `ready` has been seen since login, so the next one is a reconnect. */
+    this._seenReady = false;
   }
 
   /** The current access token, if any. */
@@ -125,10 +141,10 @@ export class Client extends EventEmitter {
    * programmatically with {@link Client.requestToken}. Tokens are long-lived and
    * are sent both as the REST bearer and the gateway handshake credential.
    *
-   * @param {string | { token: string }} token A bot/user token, or `{ token }`.
+   * @param {string | { token: string }} [token] A bot/user token, or `{ token }`; defaults to `options.token`.
    * @returns {Promise<string>} The token in use.
    */
-  async login(token) {
+  async login(token = this._token) {
     const value = typeof token === 'string' ? token : token?.token;
     if (!value) {
       throw new GladeError(
@@ -142,6 +158,7 @@ export class Client extends EventEmitter {
 
     this.#scheduleRefresh(); // no-op for non-expiring tokens
     await this.#prefetch();
+    this.emit(Events.Connecting);
     this.gateway.connect();
     return this.rest.token;
   }
@@ -180,12 +197,14 @@ export class Client extends EventEmitter {
 
   /**
    * Revokes the account's current token (and all others), returning a fresh one to
-   * log in with next time. The active connection keeps working until you reconnect.
+   * log in with next time. The gateway is dropped by the server and reconnects with the new token.
    * @returns {Promise<string>} The new token.
    */
   async resetToken() {
     const { token } = await this.rest.post(Routes.tokensReset());
     this.rest.setToken(token);
+    // The server drops live sockets on reset; reconnect with the new token.
+    if (this.gateway.socket) this.gateway.connect();
     return token;
   }
 
@@ -207,6 +226,7 @@ export class Client extends EventEmitter {
     this._refreshTimer = null;
     this.gateway.disconnect();
     this.ready = false;
+    this._seenReady = false;
   }
 
   /**
@@ -226,7 +246,12 @@ export class Client extends EventEmitter {
    */
   async redeemInvite(code) {
     const { house } = await this.rest.post(Routes.inviteRedeem(code));
-    return this.houses._add(house);
+    const added = this.houses._add(house);
+    // The redeem payload has no roles, and its room list is not filtered by permission.
+    await Promise.all([added.rooms.fetch(), added.roles.fetch()]).catch((err) =>
+      this.emit(Events.Warn, `Could not load the joined House: ${err.message}`),
+    );
+    return added;
   }
 
   /**
@@ -241,7 +266,8 @@ export class Client extends EventEmitter {
 
   /**
    * Sends a message via the gateway (preferred) or REST, caches it, and returns
-   * the resulting {@link Message}.
+   * the resulting {@link Message}. Timeouts, rate limits and server errors are
+   * retried with the same nonce, which the server treats as an idempotency key.
    * @param {{ roomId?: string, dmChannelId?: string }} target
    * @param {string | import('../managers/MessageManager.js').MessagePayload} content
    * @returns {Promise<Message>}
@@ -257,20 +283,31 @@ export class Client extends EventEmitter {
     };
     if (payload.mentions) body.mentions = payload.mentions;
 
-    let raw;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return this._cacheMessage(await this.#deliver(target, body));
+      } catch (err) {
+        const busy = err.code === 'rate_limit' || err.code === 'server_error' || err.status === 429;
+        if (!(busy || err.code === 'timeout') || attempt >= this.options.sendRetries) throw err;
+        // 1s, 2s, 4s: outlasts the server's 5-second window.
+        if (busy) await sleep(1000 * 2 ** attempt);
+      }
+    }
+  }
+
+  async #deliver(target, body) {
     if (this.gateway.connected) {
       const ack = await this.gateway.request('message:send', body);
-      raw = ack.message;
-    } else if (target.roomId) {
-      const res = await this.rest.post(Routes.roomMessages(target.roomId), {
-        content: body.content,
-        clientNonce: body.clientNonce,
-      });
-      raw = res.message;
-    } else {
+      return ack.message;
+    }
+    if (!target.roomId) {
       throw new GladeError('Cannot send a DM while the gateway is disconnected.');
     }
-    return this._cacheMessage(raw);
+    const res = await this.rest.post(Routes.roomMessages(target.roomId), {
+      content: body.content,
+      clientNonce: body.clientNonce,
+    });
+    return res.message;
   }
 
   /**
@@ -303,6 +340,22 @@ export class Client extends EventEmitter {
     for (const room of this.channels.cache.values()) {
       this.gateway.send('room:join', room.id);
     }
+  }
+
+  /** Drops a House and its rooms from the caches. Returns the House, if it was cached. */
+  _removeHouse(houseId) {
+    const house = this.houses.cache.get(houseId) ?? null;
+    this.houses.cache.delete(houseId);
+    for (const [id, room] of this.channels.cache) {
+      if (room.houseId === houseId) this.channels.cache.delete(id);
+    }
+    return house;
+  }
+
+  /** Reloads what may have changed while disconnected. */
+  async _resync() {
+    await this.#prefetch();
+    this._subscribeCachedRooms();
   }
 
   #setUser(data) {
@@ -347,9 +400,13 @@ export class Client extends EventEmitter {
     this.#scheduleRefresh();
   }
 
+  [Symbol.for('nodejs.rejection')](err) {
+    this.#emitError(err);
+  }
+
   #emitError(err) {
     if (this.listenerCount(Events.Error) > 0) this.emit(Events.Error, err);
-    else this.emit(Events.Debug, `[Client] Unhandled error: ${err?.message ?? err}`);
+    else process.emitWarning(`glade.js unhandled error: ${err?.message ?? err}`);
   }
 }
 

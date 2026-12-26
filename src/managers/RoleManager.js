@@ -31,6 +31,7 @@ export class RoleManager extends CachedManager {
    */
   async fetch() {
     const { roles } = await this.client.rest.get(Routes.houseRoles(this.house.id));
+    this._prune(roles);
     for (const role of roles) this._add(role);
     return this.cache;
   }

@@ -33,6 +33,10 @@ export class Message extends Base {
       /** @type {string} The message content (may be E2E ciphertext). */
       this.content = data.content;
     }
+    if ('encrypted' in data) {
+      /** @type {boolean} Whether `content` is end-to-end ciphertext, which bots cannot read. */
+      this.encrypted = Boolean(data.encrypted);
+    }
     if ('clientNonce' in data) {
       /** @type {string | null} The client nonce echoed back for optimistic dedupe. */
       this.clientNonce = data.clientNonce ?? null;
@@ -110,6 +114,7 @@ export class Message extends Base {
   async edit(content) {
     await this.client.gateway.request('message:edit', { messageId: this.id, content });
     this.content = content;
+    this.encrypted = false;
     this.editedAt = new Date().toISOString();
     return this;
   }

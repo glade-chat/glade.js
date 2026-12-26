@@ -47,6 +47,9 @@ export class RoomManager extends CachedManager {
    */
   async fetch() {
     const { rooms } = await this.client.rest.get(Routes.houseRooms(this.house.id));
+    const live = new Set(rooms.map((room) => room.id));
+    for (const id of this.cache.keys()) if (!live.has(id)) this.client.channels.cache.delete(id);
+    this._prune(rooms);
     for (const room of rooms) this._add(room);
     return this.cache;
   }

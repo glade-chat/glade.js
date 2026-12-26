@@ -31,6 +31,10 @@ export const DefaultOptions = {
    * the client receives no text-room message/typing/reaction events.
    */
   autoSubscribeRooms: true,
+  /** Extra attempts for a message that times out or is rate limited. */
+  sendRetries: 3,
+  /** Newest messages kept per channel; keeps long-running bots from growing without bound. */
+  messageCacheLimit: 200,
   /** Socket.IO client options merged into the gateway connection. */
   ws: {
     transports: ['websocket', 'polling'],
@@ -109,6 +113,7 @@ export const GatewayDispatch = {
   RoomReordered: 'room:reordered',
   HouseUpdated: 'house:updated',
   HouseDeleted: 'house:deleted',
+  HouseKicked: 'house:kicked',
   RolesUpdated: 'roles:updated',
   MembersUpdated: 'members:updated',
   MemberJoined: 'member:joined',

@@ -61,6 +61,10 @@ export interface ClientOptions {
   fetchHouses?: boolean;
   /** Prefetch the client's DM channels on login. Default `true`. */
   fetchDMs?: boolean;
+  /** Extra attempts for a send that times out or is rate limited. Default `3`. */
+  sendRetries?: number;
+  /** Newest messages cached per channel. Default `200`. */
+  messageCacheLimit?: number;
   /** Extra socket.io-client options. */
   ws?: Record<string, unknown>;
   /** Emit verbose `debug` events. Default `false`. */
@@ -168,6 +172,7 @@ export class GladeAPIError extends GladeError {
 
 export class GladeGatewayError extends GladeError {
   constructor(message: string, code?: string);
+  /** `rate_limit`, `forbidden`, `bad_request`, `server_error`, `timeout`, `auth` (token dead; no more reconnects) or null. */
   code: string | null;
 }
 
@@ -230,11 +235,13 @@ export class Gateway {
     onDispatch: (event: string, data: any) => void;
     onConnect?: () => void;
     onDisconnect?: (reason: string) => void;
+    onReconnecting?: (delay: number) => void;
     onError?: (err: Error) => void;
     debug?: (msg: string) => void;
     ws?: Record<string, unknown>;
     maxHandshakeRefresh?: number;
     heartbeatMs?: number;
+    reconnectDelayMs?: number;
   });
   socket: Socket | null;
   id: string | null;
@@ -396,6 +403,8 @@ export class Message extends Base {
   dmChannelId: string | null;
   houseId: string | null;
   content: string;
+  /** Whether `content` is end-to-end ciphertext, which bots cannot read. */
+  encrypted: boolean;
   clientNonce: string | null;
   pinned: boolean;
   createdAt: string;
@@ -614,6 +623,8 @@ export interface ClientEvents {
   warn: [message: string];
   error: [error: Error];
   raw: [event: string, data: any];
+  connecting: [];
+  reconnecting: [delayMs: number];
   disconnect: [reason: string];
   messageCreate: [message: Message];
   messageUpdate: [oldMessage: Message | null, newMessage: Message];
@@ -658,7 +669,7 @@ export class Client extends EventEmitter {
   readonly token: string | null;
   readonly connected: boolean;
 
-  login(token: string | { token: string }): Promise<string>;
+  login(token?: string | { token: string }): Promise<string>;
   resetToken(): Promise<string>;
   logout(): Promise<void>;
   destroy(): void;

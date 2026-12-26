@@ -24,6 +24,13 @@ export class MessageManager extends CachedManager {
     Object.defineProperty(this, 'channel', { value: channel });
   }
 
+  _add(data, cache = true) {
+    const message = super._add(data, cache);
+    const limit = this.client.options.messageCacheLimit;
+    while (this.cache.size > limit) this.cache.delete(this.cache.keys().next().value);
+    return message;
+  }
+
   /** Whether the owning channel is a DM. */
   get isDM() {
     return typeof this.channel.isDM === 'function' && this.channel.isDM();

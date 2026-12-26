@@ -18,6 +18,9 @@ export function handleDispatch(client, event, data) {
   switch (event) {
     case GatewayDispatch.Ready: {
       client.ready = true;
+      // After a reconnect, rooms and Houses may have changed while we were away.
+      if (client._seenReady) client._resync().catch((err) => client.emit(Events.Warn, `Resync failed: ${err.message}`));
+      client._seenReady = true;
       // The server only auto-joins user/house/DM channels — explicitly subscribe
       // to each cached room so we receive room messages, typing, and reactions.
       client._subscribeCachedRooms();
@@ -132,7 +135,8 @@ export function handleDispatch(client, event, data) {
         const room = house ? house.rooms._add(data) : existing;
         client.emit(Events.RoomUpdate, old, room ?? data);
       } else {
-        // Override-only update: just a houseId hint to refetch.
+        // Override-only update: visibility may have changed, so reload (and subscribe) the rooms.
+        refetch(client, client.houses.cache.get(data.houseId)?.rooms);
         client.emit(Events.RoomUpdate, null, data);
       }
       break;
@@ -157,14 +161,15 @@ export function handleDispatch(client, event, data) {
       break;
     }
 
-    case GatewayDispatch.HouseDeleted: {
-      const house = client.houses.cache.get(data.houseId) ?? null;
-      client.houses.cache.delete(data.houseId);
+    case GatewayDispatch.HouseDeleted:
+    case GatewayDispatch.HouseKicked: {
+      const house = client._removeHouse(data.houseId);
       client.emit(Events.HouseDelete, house ?? data);
       break;
     }
 
     case GatewayDispatch.RolesUpdated: {
+      refetch(client, client.houses.cache.get(data.houseId)?.roles);
       client.emit(Events.RolesUpdate, { houseId: data.houseId });
       break;
     }
@@ -235,6 +240,11 @@ export function handleDispatch(client, event, data) {
       // Unknown event — already surfaced via the `raw` event above.
       break;
   }
+}
+
+/** Refreshes a manager's cache in the background. */
+function refetch(client, manager) {
+  manager?.fetch().catch((err) => client.emit(Events.Warn, `Refetch failed: ${err.message}`));
 }
 
 /** Finds a cached message in its owning channel, if both are cached. */

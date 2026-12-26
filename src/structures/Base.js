@@ -34,7 +34,8 @@ export class Base {
    * @protected
    */
   _clone() {
-    return Object.assign(Object.create(this), this);
+    // Same prototype and own properties (incl. the hidden `client`), with no link back to the live instance.
+    return Object.create(Object.getPrototypeOf(this), Object.getOwnPropertyDescriptors(this));
   }
 
   /**

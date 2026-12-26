@@ -25,6 +25,7 @@ export class InviteManager extends CachedManager {
    */
   async fetch() {
     const { invites } = await this.client.rest.get(Routes.houseInvites(this.house.id));
+    this._prune(invites);
     for (const invite of invites) this._add(invite);
     return this.cache;
   }

@@ -33,6 +33,7 @@ export class MemberManager extends CachedManager {
   async fetch(id, { force = false } = {}) {
     if (id && !force && this.cache.has(id)) return this.cache.get(id);
     const { members } = await this.client.rest.get(Routes.houseMembers(this.house.id));
+    this._prune(members);
     for (const member of members) this._add(member);
     return id ? (this.cache.get(id) ?? null) : this.cache;
   }

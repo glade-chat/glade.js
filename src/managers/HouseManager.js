@@ -26,6 +26,8 @@ export class HouseManager extends CachedManager {
       return this._add(house);
     }
     const { houses } = await this.client.rest.get(Routes.houses());
+    const live = new Set(houses.map((house) => house.id));
+    for (const id of this.cache.keys()) if (!live.has(id)) this.client._removeHouse(id);
     for (const house of houses) this._add(house);
     return this.cache;
   }

@@ -65,6 +65,12 @@ export class CachedManager {
     return entry;
   }
 
+  /** Drops cached entries a full listing no longer contains. */
+  _prune(list) {
+    const live = new Set(list.map((entry) => entry.id));
+    for (const id of this.cache.keys()) if (!live.has(id)) this.cache.delete(id);
+  }
+
   /**
    * Resolves a value to a cached structure.
    * @param {string | { id: string }} idOrInstance

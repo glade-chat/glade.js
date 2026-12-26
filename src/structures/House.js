@@ -94,7 +94,7 @@ export class House extends Base {
    */
   async delete() {
     await this.client.rest.delete(Routes.house(this.id));
-    this.client.houses.cache.delete(this.id);
+    this.client._removeHouse(this.id);
   }
 
   /**
@@ -103,7 +103,7 @@ export class House extends Base {
    */
   async leave() {
     await this.client.rest.post(Routes.houseLeave(this.id));
-    this.client.houses.cache.delete(this.id);
+    this.client._removeHouse(this.id);
   }
 
   /**

@@ -34,10 +34,13 @@ export class REST {
     /** @type {((msg: string) => void) | null} */
     this._debug = options.debug ?? null;
 
-    /** @type {string | null} The current access token. */
-    this.token = null;
-    /** @type {string | null} The raw `glade_rt` refresh cookie value. */
-    this.refreshCookie = null;
+    // Non-enumerable so credentials never show up when a client or REST instance is logged.
+    Object.defineProperties(this, {
+      /** The current access token. */
+      token: { value: null, writable: true },
+      /** The raw `glade_rt` refresh cookie value. */
+      refreshCookie: { value: null, writable: true },
+    });
     /** @type {Promise<string | null> | null} In-flight refresh, for single-flight. */
     this._refreshing = null;
   }

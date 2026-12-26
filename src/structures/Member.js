@@ -124,7 +124,8 @@ export class Member extends Base {
    * @param {...(string | import('./Role.js').Role)} roles
    * @returns {Promise<Member>}
    */
-  addRole(...roles) {
+  async addRole(...roles) {
+    await this.#refreshRoles();
     const next = new Set(this.roleIds);
     for (const role of roles) next.add(resolveId(role));
     return this.setRoles([...next]);
@@ -135,9 +136,18 @@ export class Member extends Base {
    * @param {...(string | import('./Role.js').Role)} roles
    * @returns {Promise<Member>}
    */
-  removeRole(...roles) {
+  async removeRole(...roles) {
+    await this.#refreshRoles();
     const remove = new Set(roles.map(resolveId));
     return this.setRoles(this.roleIds.filter((id) => !remove.has(id)));
+  }
+
+  // The role PUT replaces the whole list, so merging into a stale cache would undo others' changes.
+  async #refreshRoles() {
+    const house = this.house;
+    if (!house) return;
+    const fresh = await house.members.fetch(this.id, { force: true });
+    if (fresh) this.roleIds = fresh.roleIds;
   }
 
   toString() {
