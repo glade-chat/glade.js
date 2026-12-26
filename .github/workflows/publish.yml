@@ -8,8 +8,12 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: publish
+
 jobs:
   publish:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,10 +24,13 @@ jobs:
           registry-url: https://registry.npmjs.org
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --ignore-scripts
 
       - name: Verify the package loads
         run: node -e "import('./src/index.js').then(m => { if (typeof m.Client !== 'function') process.exit(1); })"
+
+      - name: Test
+        run: npm test
 
       - name: Check whether this version is already published
         id: check

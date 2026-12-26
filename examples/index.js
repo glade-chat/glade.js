@@ -12,7 +12,8 @@ client.on(Events.Ready, () => {
 });
 
 client.on(Events.MessageCreate, async (message) => {
-  if (message.authorId === client.user.id) return; // ignore our own messages
+  if (message.authorId === client.user.id || message.author?.bot) return; // never answer bots
+  if (message.encrypted) return; // end-to-end encrypted, bots cannot read it
 
   if (message.content === '!ping') {
     await message.reply('Pong! 🌿');
@@ -21,6 +22,9 @@ client.on(Events.MessageCreate, async (message) => {
   }
 });
 
-client.on(Events.Error, (err) => console.error('Client error:', err));
+client.on(Events.Error, (err) => {
+  console.error('Client error:', err);
+  if (err.code === 'auth') process.exit(1); // token revoked or invalid
+});
 
-client.login(`token`);
+client.login(process.env.GLADE_TOKEN);

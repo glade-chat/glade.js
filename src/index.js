@@ -63,4 +63,4 @@ export * from './util/Util.js';
 export { GladeError, GladeAPIError, GladeGatewayError } from './errors/index.js';
 
 /** The installed glade.js version. */
-export const version = '0.1.0';
+export const version = '0.1.3';
