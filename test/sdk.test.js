@@ -132,3 +132,30 @@ test('message cache is bounded and kicked Houses are dropped', async (t) => {
   assert.equal(client.houses.cache.size, 0);
   assert.equal(client.channels.cache.size, 0);
 });
+
+test('creating and resetting a token sends the password and code', async (t) => {
+  const seen = [];
+  const http = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => (body += chunk));
+    req.on('end', () => {
+      seen.push([req.url, body ? JSON.parse(body) : null]);
+      res.setHeader('content-type', 'application/json');
+      const twoFactor = { twoFactorRequired: true, pendingToken: 'pending' };
+      res.end(JSON.stringify(req.url.endsWith('/login') ? twoFactor : { accessToken: 'access', token: 'minted' }));
+    });
+  });
+  await new Promise((resolve) => http.listen(0, resolve));
+  t.after(() => http.close());
+  const rest = `http://localhost:${http.address().port}`;
+
+  const credentials = { password: 'pw', code: '123456' };
+  assert.equal(await Client.requestToken({ handle: 'me', ...credentials, rest }), 'minted');
+  assert.deepEqual(seen.at(-1), ['/v1/auth/tokens', credentials]);
+
+  const client = new Client({ rest });
+  await assert.rejects(client.resetToken(), /requires \{ password \}/);
+  assert.equal(await client.resetToken(credentials), 'minted');
+  assert.deepEqual(seen.at(-1), ['/v1/auth/tokens/reset', credentials]);
+  assert.equal(client.token, 'minted');
+});

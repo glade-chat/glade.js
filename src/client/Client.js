@@ -191,17 +191,23 @@ export class Client extends EventEmitter {
     } else {
       api.setToken(data.accessToken);
     }
-    const { token } = await api.post(Routes.tokens());
+    const { token } = await api.post(Routes.tokens(), { password, code });
     return token;
   }
 
   /**
    * Revokes the account's current token (and all others), returning a fresh one to
    * log in with next time. The gateway is dropped by the server and reconnects with the new token.
+   * A bot has no password: reset its token in the developer portal instead.
+   *
+   * @param {object} opts
+   * @param {string} opts.password Account password.
+   * @param {string} [opts.code] Two-factor code, if 2FA is enabled.
    * @returns {Promise<string>} The new token.
    */
-  async resetToken() {
-    const { token } = await this.rest.post(Routes.tokensReset());
+  async resetToken({ password, code } = {}) {
+    if (!password) throw new GladeError('resetToken() requires { password }.');
+    const { token } = await this.rest.post(Routes.tokensReset(), { password, code });
     this.rest.setToken(token);
     // The server drops live sockets on reset; reconnect with the new token.
     if (this.gateway.socket) this.gateway.connect();

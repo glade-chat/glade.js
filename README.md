@@ -56,6 +56,9 @@ client.login(process.env.GLADE_TOKEN);
 
 - **Encryption.** Messages from users are end-to-end encrypted: `message.encrypted` is `true` and
   `message.content` is ciphertext. Bots send plaintext, up to 4000 characters.
+- **Tokens.** `Client.requestToken({ handle, password, code })` creates an account token and
+  `client.resetToken({ password, code })` replaces it. `code` is only needed with two-factor enabled. A bot's token is
+  reset in the developer portal.
 - **Rate limit.** 5 messages per 5 seconds. Sends that are rate limited, time out or hit a server error are retried with
   the same nonce (`sendRetries`, default 3), so they are not posted twice.
 - **Reconnects.** The client reconnects with backoff and reloads Houses, rooms and DMs. Messages sent

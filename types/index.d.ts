@@ -71,6 +71,12 @@ export interface ClientOptions {
   debug?: boolean;
 }
 
+export interface ResetTokenOptions {
+  password: string;
+  /** Two-factor code, if the account has 2FA enabled. */
+  code?: string;
+}
+
 export interface RequestTokenOptions {
   handle: string;
   password: string;
@@ -670,7 +676,7 @@ export class Client extends EventEmitter {
   readonly connected: boolean;
 
   login(token?: string | { token: string }): Promise<string>;
-  resetToken(): Promise<string>;
+  resetToken(opts: ResetTokenOptions): Promise<string>;
   logout(): Promise<void>;
   destroy(): void;
   fetchInvite(code: string): Promise<Invite>;
