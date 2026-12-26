@@ -1,5 +1,12 @@
 'use strict';
 
+/** Encodes one path segment, so an id or invite code can't rewrite the request path. */
+function seg(value) {
+  const str = String(value ?? '');
+  if (!str || str === '.' || str === '..') throw new TypeError(`Invalid id: "${str}"`);
+  return encodeURIComponent(str);
+}
+
 /**
  * Builders for every Glade REST endpoint. Each returns a path *relative to the
  * version prefix*, e.g. `Routes.login()` → `/auth/login`, which the
@@ -18,7 +25,7 @@ export const Routes = {
   tokens: () => '/auth/tokens',
   tokensReset: () => '/auth/tokens/reset',
   sessions: () => '/auth/sessions',
-  session: (id) => `/auth/sessions/${id}`,
+  session: (id) => `/auth/sessions/${seg(id)}`,
   authMe: () => '/auth/me',
   forgotPassword: () => '/auth/forgot',
   resetPassword: () => '/auth/reset',
@@ -26,52 +33,52 @@ export const Routes = {
   // --- Users ---
   me: () => '/users/me',
   userSearch: () => '/users',
-  user: (id) => `/users/${id}`,
+  user: (id) => `/users/${seg(id)}`,
 
   // --- Houses ---
   houses: () => '/houses',
-  house: (houseId) => `/houses/${houseId}`,
-  houseLeave: (houseId) => `/houses/${houseId}/leave`,
-  houseMembers: (houseId) => `/houses/${houseId}/members`,
-  memberRoles: (houseId, userId) => `/houses/${houseId}/members/${userId}/roles`,
+  house: (houseId) => `/houses/${seg(houseId)}`,
+  houseLeave: (houseId) => `/houses/${seg(houseId)}/leave`,
+  houseMembers: (houseId) => `/houses/${seg(houseId)}/members`,
+  memberRoles: (houseId, userId) => `/houses/${seg(houseId)}/members/${seg(userId)}/roles`,
 
   // --- Roles ---
-  houseRoles: (houseId) => `/houses/${houseId}/roles`,
-  houseRolesReorder: (houseId) => `/houses/${houseId}/roles/reorder`,
-  role: (roleId) => `/roles/${roleId}`,
+  houseRoles: (houseId) => `/houses/${seg(houseId)}/roles`,
+  houseRolesReorder: (houseId) => `/houses/${seg(houseId)}/roles/reorder`,
+  role: (roleId) => `/roles/${seg(roleId)}`,
 
   // --- Rooms (channels) ---
-  houseRooms: (houseId) => `/houses/${houseId}/rooms`,
-  houseRoomsReorder: (houseId) => `/houses/${houseId}/rooms/reorder`,
-  room: (roomId) => `/rooms/${roomId}`,
-  roomClone: (roomId) => `/rooms/${roomId}/clone`,
-  roomMessages: (roomId) => `/rooms/${roomId}/messages`,
-  roomPins: (roomId) => `/rooms/${roomId}/pins`,
-  roomPin: (roomId, messageId) => `/rooms/${roomId}/messages/${messageId}/pin`,
-  roomPermissions: (roomId) => `/rooms/${roomId}/permissions`,
-  roomPermission: (roomId, roleId) => `/rooms/${roomId}/permissions/${roleId}`,
+  houseRooms: (houseId) => `/houses/${seg(houseId)}/rooms`,
+  houseRoomsReorder: (houseId) => `/houses/${seg(houseId)}/rooms/reorder`,
+  room: (roomId) => `/rooms/${seg(roomId)}`,
+  roomClone: (roomId) => `/rooms/${seg(roomId)}/clone`,
+  roomMessages: (roomId) => `/rooms/${seg(roomId)}/messages`,
+  roomPins: (roomId) => `/rooms/${seg(roomId)}/pins`,
+  roomPin: (roomId, messageId) => `/rooms/${seg(roomId)}/messages/${seg(messageId)}/pin`,
+  roomPermissions: (roomId) => `/rooms/${seg(roomId)}/permissions`,
+  roomPermission: (roomId, roleId) => `/rooms/${seg(roomId)}/permissions/${seg(roleId)}`,
 
   // --- E2E house keys ---
-  houseKeysSelf: (houseId) => `/houses/${houseId}/keys/self`,
-  houseKeysMembers: (houseId) => `/houses/${houseId}/keys/members`,
-  houseKeys: (houseId) => `/houses/${houseId}/keys`,
+  houseKeysSelf: (houseId) => `/houses/${seg(houseId)}/keys/self`,
+  houseKeysMembers: (houseId) => `/houses/${seg(houseId)}/keys/members`,
+  houseKeys: (houseId) => `/houses/${seg(houseId)}/keys`,
 
   // --- DMs ---
   dms: () => '/dms',
-  dmMessages: (dmId) => `/dms/${dmId}/messages`,
+  dmMessages: (dmId) => `/dms/${seg(dmId)}/messages`,
 
   // --- Invites ---
-  houseInvites: (houseId) => `/houses/${houseId}/invites`,
-  invite: (code) => `/invites/${code}`,
-  inviteRedeem: (code) => `/invites/${code}/redeem`,
-  inviteRevoke: (id) => `/invites/${id}`,
+  houseInvites: (houseId) => `/houses/${seg(houseId)}/invites`,
+  invite: (code) => `/invites/${seg(code)}`,
+  inviteRedeem: (code) => `/invites/${seg(code)}/redeem`,
+  inviteRevoke: (id) => `/invites/${seg(id)}`,
 
   // --- Friends ---
   friends: () => '/friends',
   friendsPending: () => '/friends/pending',
-  friendAccept: (id) => `/friends/${id}/accept`,
-  friendDecline: (id) => `/friends/${id}/decline`,
-  friendRemove: (userId) => `/friends/${userId}`,
+  friendAccept: (id) => `/friends/${seg(id)}/accept`,
+  friendDecline: (id) => `/friends/${seg(id)}/decline`,
+  friendRemove: (userId) => `/friends/${seg(userId)}`,
 
   // --- Uploads ---
   uploads: () => '/uploads',
